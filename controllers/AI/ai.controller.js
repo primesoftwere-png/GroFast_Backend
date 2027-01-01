@@ -30,11 +30,15 @@ exports.suggestProducts = async (req, res) => {
     const userId = req.user._id;
 
     // 1. Fetch User's Cart
-    const cart = await Cart.findOne({ user: userId }).populate('items.product', 'productName category');
-    const cartItems = cart ? cart.items.map(item => ({
-      name: item.product?.productName,
-      category: item.product?.category
-    })) : [];
+    const cart = await Cart.findOne({ userId: userId }).populate('products.productId', 'productName productCategory');
+    const cartItems = cart && Array.isArray(cart.products)
+      ? cart.products
+          .filter(item => item && item.productId)
+          .map(item => ({
+            name: item.productId.productName,
+            category: item.productId.productCategory
+          }))
+      : [];
 
     // 2. Fetch User's Previous Orders (last 5)
     const pastOrders = await Order.find({ customerId: userId })
@@ -52,16 +56,16 @@ exports.suggestProducts = async (req, res) => {
       });
     });
 
-    // 3. Fetch all active products (simplified for context)
-    // To avoid passing too much data to AI, we pass category names or top products
-    const availableProducts = await Product.find({ isActive: true })
-      .select('productName category productPrice')
+    // 3. Fetch all available products (simplified for context)
+    const availableProducts = await Product.find({ productQuantity: { $gt: 0 } })
+      .populate('productCategory', 'categoryName')
+      .select('productName productCategory productPrice')
       .limit(100);
 
     const availableProductsSummary = availableProducts.map(p => ({
       id: p._id.toString(),
       name: p.productName,
-      category: p.category
+      category: p.productCategory?.categoryName || ''
     }));
 
     // 4. Construct AI Prompt
@@ -82,20 +86,17 @@ Based on the cart and past orders, suggest exactly 3 to 5 products from the avai
 Return ONLY a valid JSON array containing the exact IDs of the suggested products. 
 Example: ["60d5ecb8b392d7001f3e3a12", "60d5ecb8b392d7001f3e3a13"]`;
 
-    // 5. Generate Recommendations
-    const model = initGemini();
-    const result = await model.generateContent(prompt);
-    let aiResponse = result.response.text();
-    
-    // Clean up the response to extract just the JSON array
-    aiResponse = aiResponse.replace(/\`\`\`json/g, '').replace(/\`\`\`/g, '').trim();
-    
+    // 5. Generate Recommendations (with fallback if Gemini unavailable)
     let suggestedProductIds = [];
     try {
+      const model = initGemini();
+      const result = await model.generateContent(prompt);
+      let aiResponse = result.response.text();
+      aiResponse = aiResponse.replace(/\`\`\`json/g, '').replace(/\`\`\`/g, '').trim();
       suggestedProductIds = JSON.parse(aiResponse);
-    } catch (e) {
-      console.error("Failed to parse AI response:", aiResponse);
-      return res.status(500).json({ success: false, message: "Failed to generate valid suggestions" });
+    } catch (aiErr) {
+      console.warn("Gemini Suggest Error, falling back to available products:", aiErr.message);
+      suggestedProductIds = availableProducts.slice(0, 5).map(p => p._id);
     }
 
     // 6. Fetch full details of suggested products

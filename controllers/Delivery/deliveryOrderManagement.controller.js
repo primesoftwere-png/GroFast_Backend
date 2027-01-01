@@ -124,7 +124,7 @@ module.exports.acceptDeliveryRequest = async (req, res) => {
       );
 
       // Notify ALL delivery boys that this order is taken
-      cancelDeliveryRequests(io, order._id, order.orderNumber);
+      cancelDeliveryRequests(io, { orderId: order._id, orderNumber: order.orderNumber, reason: 'Order taken by another delivery partner' });
 
       console.log('✓ Socket events emitted: delivery assigned + order taken broadcast');
     }
@@ -274,7 +274,8 @@ module.exports.pickupOrder = async (req, res) => {
     
     if (io) {
       // Emit to customer
-      emitOrderOutForDelivery(io, order.customerId.toString(), {
+      const customerRoomId = order.customerId?._id?.toString() || order.customerId?.toString();
+      emitOrderOutForDelivery(io, customerRoomId, {
         orderId: order._id,
         orderNumber: order.orderNumber,
         orderToken: order.orderToken,
@@ -429,8 +430,9 @@ module.exports.completeDelivery = async (req, res) => {
       }
     }
 
-    // Mark delivery boy as available again
+    // Mark delivery boy as available again and clear active order
     deliveryBoy.isAvailable = true;
+    deliveryBoy.activeOrderId = null;
     await deliveryBoy.save();
 
     // Call Centralized Settlement Engine
@@ -445,7 +447,7 @@ module.exports.completeDelivery = async (req, res) => {
       // Notify delivery boy about block
       const DeliveryBoyNotification = require('../../models/DeliveryBoy/DeliveryBoyNotification');
       await DeliveryBoyNotification.create({
-        deliveryBoyId: deliveryBoy._id,
+        deliveryBoyId: userId,
         title: "Account Blocked",
         message: `Your account has been blocked due to COD limit exceeded. Current balance: ₹${updatedWallet.balance}. Please settle your dues immediately.`,
         type: 'account_blocked',
@@ -464,7 +466,9 @@ module.exports.completeDelivery = async (req, res) => {
     
     if (io) {
       // Emit to customer and shopkeeper
-      emitOrderDelivered(io, order.customerId.toString(), order.shopId.toString(), {
+      const customerRoomId = order.customerId?._id?.toString() || order.customerId?.toString();
+      const shopRoomId = order.shopId?._id?.toString() || order.shopId?.toString();
+      emitOrderDelivered(io, customerRoomId, shopRoomId, {
         orderId: order._id,
         orderNumber: order.orderNumber,
         orderToken: order.orderToken,

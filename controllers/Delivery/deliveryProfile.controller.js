@@ -67,7 +67,10 @@ module.exports.updateProfile = async (req, res) => {
       dateOfBirth,
       gender,
       address,
-      emergencyContact
+      emergencyContact,
+      vehicleType,
+      vehicleNumber,
+      pushNotifications
     } = req.body;
     let profileImage = req.body.profileImage;
     if (req.file) {
@@ -109,8 +112,11 @@ module.exports.updateProfile = async (req, res) => {
       }
       deliveryBoyUpdateData.gender = gender;
     }
-    if (address) deliveryBoyUpdateData.address = address;
+    if (address !== undefined) deliveryBoyUpdateData.address = address;
     if (emergencyContact) deliveryBoyUpdateData.emergencyContact = emergencyContact;
+    if (vehicleType) deliveryBoyUpdateData.vehicleType = vehicleType;
+    if (vehicleNumber) deliveryBoyUpdateData.vehicleNumber = vehicleNumber;
+    if (typeof pushNotifications === 'boolean') deliveryBoyUpdateData.pushNotifications = pushNotifications;
     if (profileImage) deliveryBoyUpdateData.profileImage = profileImage;
 
     const updatedDeliveryBoy = await DeliveryBoy.findOneAndUpdate(

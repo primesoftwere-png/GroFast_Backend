@@ -63,6 +63,7 @@ module.exports.createOrder = async (req, res) => {
       subtotal,
       deliveryCharge,
       discountAmount,
+      couponCode,
       taxAmount,
       totalAmount
     } = req.body;
@@ -108,6 +109,7 @@ module.exports.createOrder = async (req, res) => {
       // Group items by shopId
       const itemsByShop = {};
       for (const item of validProducts) {
+        if (!item.productId.createdBy) continue;
         const productShopId = item.productId.createdBy.toString();
         if (!itemsByShop[productShopId]) {
           itemsByShop[productShopId] = {
@@ -136,17 +138,54 @@ module.exports.createOrder = async (req, res) => {
       const isFirstOrder = previousOrderCount === 0;
       const appliedDeliveryCharge = isFirstOrder ? 0 : (deliveryCharge || 0);
 
+      // Apply coupon if couponCode provided
+      let totalCouponDiscount = 0;
+      let appliedCoupon = null;
+      if (couponCode) {
+        const Coupon = require('../../models/Customer/Coupon');
+        const coupon = await Coupon.findOne({ couponCode: couponCode.toUpperCase().trim(), status: 'active' });
+        const now = new Date();
+        const combinedSubtotal = Object.values(itemsByShop).reduce((s, d) => s + d.subtotal, 0);
+        if (
+          coupon &&
+          now >= coupon.validFrom &&
+          now <= coupon.validUntil &&
+          (!coupon.usageLimit || coupon.usageCount < coupon.usageLimit) &&
+          combinedSubtotal >= (coupon.minOrderAmount || 0)
+        ) {
+          if (coupon.couponType === 'percentage') {
+            totalCouponDiscount = (combinedSubtotal * coupon.discountValue) / 100;
+            if (coupon.maxDiscountAmount && totalCouponDiscount > coupon.maxDiscountAmount) {
+              totalCouponDiscount = coupon.maxDiscountAmount;
+            }
+          } else {
+            totalCouponDiscount = coupon.discountValue;
+          }
+          totalCouponDiscount = Math.min(totalCouponDiscount, combinedSubtotal);
+          appliedCoupon = coupon;
+        }
+      }
+
       // Build order payloads for each shop
-      for (const [sId, shopData] of Object.entries(itemsByShop)) {
+      const shopEntries = Object.entries(itemsByShop);
+      const totalCartSubtotal = shopEntries.reduce((s, [, d]) => s + d.subtotal, 0);
+      for (const [sId, shopData] of shopEntries) {
+        const shopDiscount = totalCouponDiscount > 0 && totalCartSubtotal > 0
+          ? Math.round((totalCouponDiscount * (shopData.subtotal / totalCartSubtotal)) * 100) / 100
+          : 0;
         ordersToCreate.push({
           shopId: sId,
           items: shopData.items,
           subtotal: shopData.subtotal,
           taxAmount: shopData.taxAmount,
           deliveryCharge: appliedDeliveryCharge, 
-          discountAmount: 0, 
-          totalAmount: shopData.subtotal + appliedDeliveryCharge + shopData.taxAmount
+          discountAmount: shopDiscount, 
+          totalAmount: Math.max(0, shopData.subtotal + appliedDeliveryCharge + shopData.taxAmount - shopDiscount)
         });
+      }
+
+      if (appliedCoupon) {
+        await appliedCoupon.updateOne({ $inc: { usageCount: 1 } });
       }
     } else {
       // Direct single shop order (e.g. Buy Now)
@@ -410,6 +449,7 @@ module.exports.createOrder = async (req, res) => {
         orderNumber: createdOrders[0].orderNumber,
         orderToken: createdOrders[0].orderToken,
         status: createdOrders[0].orderStatus,
+        discountAmount: createdOrders.reduce((sum, o) => sum + (o.discountAmount || 0), 0),
         totalAmount: createdOrders.reduce((sum, o) => sum + o.totalAmount, 0),
         paymentMethod: createdOrders[0].paymentMethod,
         estimatedDeliveryTime: '30-40 mins',

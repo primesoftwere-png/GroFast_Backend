@@ -86,7 +86,18 @@ module.exports.getOrders = async (req, res) => {
       if (status.toUpperCase() === 'ACTIVE') {
         query.orderStatus = { $nin: ['DELIVERED', 'CANCELLED', 'EXPIRED'] };
       } else if (status.toUpperCase() === 'ACCEPTED' || status.toUpperCase() === 'CONFIRMED') {
-        query.orderStatus = { $in: ['ACCEPTED', 'CONFIRMED'] };
+        query.orderStatus = {
+          $in: [
+            'ACCEPTED',
+            'CONFIRMED',
+            'ASSIGNED',
+            'ASSIGNED_TO_DELIVERY',
+            'READY_FOR_PICKUP',
+            'PICKED_UP',
+            'OUT_FOR_DELIVERY',
+            'IN_TRANSIT'
+          ]
+        };
       } else if (status.toUpperCase() === 'ASSIGNED' || status.toUpperCase() === 'ASSIGNED_TO_DELIVERY') {
         query.orderStatus = { $in: ['ASSIGNED', 'ASSIGNED_TO_DELIVERY'] };
       } else if (status.toUpperCase() === 'IN_TRANSIT' || status.toUpperCase() === 'OUT_FOR_DELIVERY') {
@@ -371,10 +382,12 @@ module.exports.acceptOrder = async (req, res) => {
     console.log('✓ Shop found:', shop._id);
 
     // First, check if order exists with this token
-    const orderByToken = await Order.findOne({ orderToken: orderToken });
+    const orderByToken = await Order.findOne({ orderToken: orderToken })
+      .populate('customerId', 'fullname phone')
+      .populate('shopId', 'fullname phone shopName');
     console.log('Order found by token:', orderByToken ? 'Yes' : 'No');
     if (orderByToken) {
-      console.log('Order shopId:', orderByToken.shopId);
+      console.log('Order shopId:', orderByToken.shopId?._id || orderByToken.shopId);
       console.log('Logged in userId:', userId);
       console.log('Shopkeeper._id:', shopkeeper._id);
     }
@@ -387,7 +400,9 @@ module.exports.acceptOrder = async (req, res) => {
         { shopId: shopkeeper._id },            // Order created with Shopkeeper._id
         { shopId: shopkeeper.userId }          // Order created with Shopkeeper.userId
       ]
-    });
+    })
+      .populate('customerId', 'fullname phone')
+      .populate('shopId', 'fullname phone shopName');
 
     // If still not found, check if the order belongs to any products created by this user
     if (!order && orderByToken) {
@@ -467,7 +482,8 @@ module.exports.acceptOrder = async (req, res) => {
     
     if (io) {
       // Emit to customer that order was accepted
-      io.to(order.customerId.toString()).emit('order-status', {
+      const customerRoomId = order.customerId?._id?.toString() || order.customerId?.toString();
+      io.to(customerRoomId).emit('order-status', {
         orderId: order._id,
         orderNumber: order.orderNumber,
         orderToken: order.orderToken,
@@ -476,15 +492,29 @@ module.exports.acceptOrder = async (req, res) => {
         message: 'Your order has been accepted by the shopkeeper'
       });
 
-      console.log(`✓ Notified customer: ${order.customerId}`);
+      console.log(`✓ Notified customer: ${customerRoomId}`);
 
       // Find nearby delivery boys and send delivery requests
       try {
         const nearbyDeliveryBoys = await findNearbyDeliveryBoys(
-          shop.location?.coordinates?.[1] || 0, // lat
-          shop.location?.coordinates?.[0] || 0, // lng
+          shop.location?.coordinates?.[1] || shop.latitude || 0, // lat
+          shop.location?.coordinates?.[0] || shop.longitude || 0, // lng
           5 // radius in km
         );
+
+        const availableOrderPayload = {
+          orderId: order._id,
+          orderNumber: order.orderNumber,
+          shopId: order.shopId?._id || order.shopId,
+          shopName: shop.shopName || order.shopId?.shopName || order.shopId?.fullname,
+          shopPhone: order.shopId?.phone,
+          customerName: order.customerId?.fullname,
+          totalAmount: order.totalAmount,
+          deliveryCharge: order.deliveryCharge,
+          paymentMethod: order.paymentMethod,
+          status: 'CONFIRMED',
+          createdAt: order.createdAt
+        };
 
         if (nearbyDeliveryBoys.length > 0) {
           const deliveryBoyIds = nearbyDeliveryBoys.map(db => db.userId.toString());
@@ -492,18 +522,8 @@ module.exports.acceptOrder = async (req, res) => {
           // Emit order-available to align with frontend expectations
           deliveryBoyIds.forEach(id => {
             io.to(id).emit('order-available', {
-              orderId: order._id,
-              orderNumber: order.orderNumber,
-              shopId: order.shopId._id,
-              shopName: order.shopId.shopName || order.shopId.fullname,
-              shopPhone: order.shopId.phone,
-              customerName: order.customerId.fullname,
-              totalAmount: order.totalAmount,
-              deliveryCharge: order.deliveryCharge,
-              paymentMethod: order.paymentMethod,
-              status: 'CONFIRMED',
+              ...availableOrderPayload,
               distance: '2.5 km', // Placeholder, could use actual distance
-              createdAt: order.createdAt
             });
           });
 
@@ -511,19 +531,7 @@ module.exports.acceptOrder = async (req, res) => {
         } else {
           console.log('⚠ No nearby delivery boys found. Broadcasting to all delivery boys.');
           // Fallback: Broadcast to all delivery boys
-          io.to('delivery-room').emit('order-available', {
-            orderId: order._id,
-            orderNumber: order.orderNumber,
-            shopId: order.shopId._id,
-            shopName: order.shopId.shopName || order.shopId.fullname,
-            shopPhone: order.shopId.phone,
-            customerName: order.customerId.fullname,
-            totalAmount: order.totalAmount,
-            deliveryCharge: order.deliveryCharge,
-            paymentMethod: order.paymentMethod,
-            status: 'CONFIRMED',
-            createdAt: order.createdAt
-          });
+          io.to('delivery-room').emit('order-available', availableOrderPayload);
         }
       } catch (error) {
         console.error('Error finding nearby delivery boys:', error);
@@ -537,7 +545,7 @@ module.exports.acceptOrder = async (req, res) => {
       const notifBody = `Your order #${order.orderNumber} has been confirmed by the shopkeeper! A delivery partner will be assigned soon.`;
 
       const savedNotif = await Notification.create({
-        userId: order.customerId,
+        userId: order.customerId?._id || order.customerId,
         notificationType: 'order',
         title: notifTitle,
         body: notifBody,
@@ -551,10 +559,10 @@ module.exports.acceptOrder = async (req, res) => {
         isRead: false
       });
 
-      console.log(`✓ Notification saved for customer: ${order.customerId}`);
+      console.log(`✓ Notification saved for customer: ${order.customerId?._id || order.customerId}`);
 
       if (io) {
-        io.to(order.customerId.toString()).emit('notification', {
+        io.to((order.customerId?._id || order.customerId).toString()).emit('notification', {
           _id: savedNotif._id,
           notificationType: 'order',
           title: notifTitle,
@@ -638,7 +646,7 @@ module.exports.markReadyForPickup = async (req, res) => {
       });
     }
 
-    if (order.orderStatus !== 'CONFIRMED') {
+    if (!['CONFIRMED', 'ACCEPTED', 'ASSIGNED', 'ASSIGNED_TO_DELIVERY'].includes(order.orderStatus)) {
       return res.status(400).json({
         success: false,
         message: `Cannot mark ready. Current status: ${order.orderStatus}`

@@ -8,11 +8,12 @@ const User = require("../../models/Auth/User");
 const Shop = require("../../models/ShopKeeper/Shop");
 const mongoose = require("mongoose");
 const cacheService = require("../../services/cache.service");
+const Wishlist = require("../../models/Customer/Wishlist");
 
 // ✅ Get all products with optional category filter
 module.exports.getAllProducts = async (req, res) => {
   try {
-    const { page, limit, search, category, shopkeeperId } = req.query;
+    const { page, limit, search, category, shopkeeperId, customerId } = req.query;
 
     // Get all products with pagination
     let pageNum = parseInt(page) || 1;
@@ -89,11 +90,23 @@ module.exports.getAllProducts = async (req, res) => {
         .populate("productCategory")
         .populate({ path: "createdBy", select: "fullname email role" });
 
-      const products = paginatedIds
+      let products = paginatedIds
         .map((id) =>
           productsUnsorted.find((p) => p._id.toString() === id.toString()),
         )
         .filter(Boolean);
+
+      let wishlistProductIds = [];
+      if (customerId && mongoose.Types.ObjectId.isValid(customerId)) {
+        const userWishlist = await Wishlist.find({ customerId }).select("productId").lean();
+        wishlistProductIds = userWishlist.map((w) => w.productId.toString());
+      }
+      
+      products = products.map((p) => {
+        const productObj = p.toObject ? p.toObject() : p;
+        productObj.inWishlist = wishlistProductIds.includes(productObj._id.toString());
+        return productObj;
+      });
 
       return res.status(200).json({
         success: true,
@@ -143,6 +156,18 @@ module.exports.getAllProducts = async (req, res) => {
       .limit(limitNum)
       .sort({ createdAt: -1 }); // Sort by newest first
 
+    let wishlistProductIds = [];
+    if (customerId && mongoose.Types.ObjectId.isValid(customerId)) {
+      const userWishlist = await Wishlist.find({ customerId }).select("productId").lean();
+      wishlistProductIds = userWishlist.map((w) => w.productId.toString());
+    }
+    
+    let finalProducts = products.map((p) => {
+      const productObj = p.toObject ? p.toObject() : p;
+      productObj.inWishlist = wishlistProductIds.includes(productObj._id.toString());
+      return productObj;
+    });
+
     const result = {
       success: true,
       pagination: {
@@ -151,7 +176,7 @@ module.exports.getAllProducts = async (req, res) => {
         totalDocs,
         totalPages,
       },
-      data: products,
+      data: finalProducts,
     };
 
     res.status(200).json(result);
@@ -167,7 +192,7 @@ module.exports.getAllProducts = async (req, res) => {
 // ✅ Get bestseller products (most sold products)
 module.exports.getBestsellerProducts = async (req, res) => {
   try {
-    const { limit } = req.query;
+    const { limit, customerId } = req.query;
     const limitNum = parseInt(limit) || 10;
 
     // Aggregate products by total quantity sold using $lookup to avoid memory/timeout issues (499)
@@ -234,6 +259,16 @@ module.exports.getBestsellerProducts = async (req, res) => {
       })
       .filter((item) => item._id); // Filter out any null products
 
+    let wishlistProductIds = [];
+    if (customerId && mongoose.Types.ObjectId.isValid(customerId)) {
+      const userWishlist = await Wishlist.find({ customerId }).select("productId").lean();
+      wishlistProductIds = userWishlist.map((w) => w.productId.toString());
+    }
+    
+    result.forEach(item => {
+      item.inWishlist = wishlistProductIds.includes(item._id.toString());
+    });
+
     res.status(200).json({
       success: true,
       data: result,
@@ -265,6 +300,7 @@ module.exports.getProfileById = async (req, res) => {
 module.exports.getProductById = async (req, res) => {
   try {
     const { id } = req.params;
+    const { customerId } = req.query;
 
     // Validate MongoDB ObjectId format
     if (!id.match(/^[0-9a-fA-F]{24}$/)) {
@@ -275,38 +311,45 @@ module.exports.getProductById = async (req, res) => {
     }
 
     const cacheKey = `customer:product:${id}`;
+    let productData = null;
     
     // Check if data is in Redis cache
     const cachedData = await cacheService.get(cacheKey);
     if (cachedData) {
-      return res.status(200).json({
-        success: true,
-        data: cachedData,
-      });
+      productData = cachedData;
+    } else {
+      const product = await productModel
+        .findById(id)
+        .populate("productCategory", "categoryName categoryDescription")
+        .populate({
+          path: "createdBy",
+          select: "fullname email role",
+        })
+        .lean();
+
+      if (!product) {
+        return res.status(404).json({
+          success: false,
+          message: "Product not found",
+        });
+      }
+      productData = product;
+      // Store in Redis cache for 20 minutes (1200 seconds)
+      await cacheService.setEx(cacheKey, 1200, productData);
     }
 
-    const product = await productModel
-      .findById(id)
-      .populate("productCategory", "categoryName categoryDescription")
-      .populate({
-        path: "createdBy",
-        select: "fullname email role",
-      })
-      .lean();
-
-    if (!product) {
-      return res.status(404).json({
-        success: false,
-        message: "Product not found",
-      });
+    let isInWishlist = false;
+    if (customerId && mongoose.Types.ObjectId.isValid(customerId)) {
+      const userWishlist = await Wishlist.findOne({ customerId, productId: id }).lean();
+      isInWishlist = !!userWishlist;
     }
-
-    // Store in Redis cache for 20 minutes (1200 seconds)
-    await cacheService.setEx(cacheKey, 1200, product);
+    
+    // We clone productData if it's cached so we don't modify the cached object reference
+    const responseData = { ...productData, inWishlist: isInWishlist };
 
     res.status(200).json({
       success: true,
-      data: product,
+      data: responseData,
     });
   } catch (error) {
     res.status(500).json({

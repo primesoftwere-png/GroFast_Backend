@@ -4,7 +4,7 @@ const mongoose = require('mongoose');
 const InventoryLogSchema = new mongoose.Schema({
   productId: { 
     type: mongoose.Schema.Types.ObjectId, 
-    ref: 'Product', 
+    ref: 'product', 
     required: true 
   },
   transactionType: { 

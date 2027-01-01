@@ -1082,13 +1082,16 @@ function emitOrderCancelled(io, customerId, deliveryBoyId, data) {
  */
 function emitDeliveryBoyAssigned(io, customerId, shopId, data) {
   if (io) {
-    if (customerId) io.to(customerId.toString()).emit('delivery-assigned', data);
+    if (customerId) {
+      io.to(customerId.toString()).emit('delivery-assigned', data);
+      io.to(customerId.toString()).emit('order:delivery-assigned', data);
+      io.to(customerId.toString()).emit('order-status', { ...data, status: data?.orderStatus || 'ASSIGNED_TO_DELIVERY' });
+    }
     if (shopId) io.to(shopId.toString()).emit('delivery-assigned', data);
     if (data && data.orderToken) {
-      const trackingData = { ...data };
-      if (trackingData.orderStatus) trackingData.orderStatus = 'CONFIRMED';
-      if (trackingData.status) trackingData.status = 'CONFIRMED';
+      const trackingData = { ...data, orderStatus: data.orderStatus || 'ASSIGNED_TO_DELIVERY', status: data.status || 'ASSIGNED_TO_DELIVERY' };
       io.to(`tracking_${data.orderToken}`).emit('delivery-assigned', trackingData);
+      io.to(`tracking_${data.orderToken}`).emit('order:delivery-assigned', trackingData);
       io.to(`tracking_${data.orderToken}`).emit('order-status', trackingData);
     }
   }
@@ -1100,8 +1103,11 @@ function emitDeliveryBoyAssigned(io, customerId, shopId, data) {
 function emitOrderOutForDelivery(io, customerId, data) {
   if (io && customerId) {
     io.to(customerId.toString()).emit('order-out-for-delivery', data);
+    io.to(customerId.toString()).emit('order:out-for-delivery', data);
+    io.to(customerId.toString()).emit('order-status', { ...data, status: data?.orderStatus || 'OUT_FOR_DELIVERY' });
     if (data && data.orderToken) {
       io.to(`tracking_${data.orderToken}`).emit('order-out-for-delivery', data);
+      io.to(`tracking_${data.orderToken}`).emit('order:out-for-delivery', data);
       io.to(`tracking_${data.orderToken}`).emit('order-status', data);
     }
   }
@@ -1112,10 +1118,17 @@ function emitOrderOutForDelivery(io, customerId, data) {
  */
 function emitOrderDelivered(io, customerId, shopId, data) {
   if (io) {
-    if (customerId) io.to(customerId.toString()).emit('order-delivered', data);
+    if (customerId) {
+      io.to(customerId.toString()).emit('order-delivered', data);
+      io.to(customerId.toString()).emit('order:delivered', data);
+      io.to(customerId.toString()).emit('delivery:completed', data);
+      io.to(customerId.toString()).emit('order-status', { ...data, status: data?.orderStatus || 'DELIVERED' });
+    }
     if (shopId) io.to(shopId.toString()).emit('order-delivered', data);
     if (data && data.orderToken) {
       io.to(`tracking_${data.orderToken}`).emit('order-delivered', data);
+      io.to(`tracking_${data.orderToken}`).emit('order:delivered', data);
+      io.to(`tracking_${data.orderToken}`).emit('delivery:completed', data);
       io.to(`tracking_${data.orderToken}`).emit('order-status', data);
     }
   }
@@ -1127,6 +1140,7 @@ function emitOrderDelivered(io, customerId, shopId, data) {
 function cancelDeliveryRequests(io, data) {
   if (io) {
     io.to('delivery-room').emit('delivery-request-cancelled', data);
+    io.to('delivery-room').emit('order-taken', data);
   }
 }
 

@@ -9,8 +9,11 @@ module.exports.submitReview = async (req, res) => {
         const { deliveryBoyReview, productReviews } = req.body;
         const customerId = req.user._id;
 
-        // Find the order using orderToken
-        const order = await Order.findOne({ orderToken, customerId });
+        // Find the order using orderToken or _id
+        const orderQuery = mongoose.Types.ObjectId.isValid(orderToken)
+            ? { $or: [{ orderToken }, { _id: orderToken }], customerId }
+            : { orderToken, customerId };
+        const order = await Order.findOne(orderQuery);
         if (!order) {
             return res.status(404).json({ success: false, message: 'Order not found or you do not have permission to review this order' });
         }

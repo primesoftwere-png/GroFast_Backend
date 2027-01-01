@@ -136,13 +136,12 @@ module.exports.updateStock = async (req, res) => {
     // Log inventory change
     await InventoryLog.create({
       productId: product._id,
-      shopkeeperId: userId,
-      action: action,
-      quantityBefore: oldQuantity,
-      quantityAfter: newQuantity,
-      quantityChanged: Math.abs(newQuantity - oldQuantity),
-      reason: reason || `Stock ${action}`,
-      performedBy: userId
+      transactionType: action === 'add' ? 'purchase' : 'adjustment',
+      quantity: Math.abs(newQuantity - oldQuantity) || Number(quantity),
+      previousStock: oldQuantity,
+      newStock: newQuantity,
+      notes: reason || `Stock ${action}`,
+      createdBy: userId
     });
 
     return res.status(200).json({
@@ -235,7 +234,7 @@ module.exports.getInventoryLogs = async (req, res) => {
     const userId = req.user._id;
     const { productId, page = 1, limit = 50 } = req.query;
 
-    const query = { shopkeeperId: userId };
+    const query = { createdBy: userId };
     if (productId) {
       query.productId = productId;
     }
@@ -246,7 +245,7 @@ module.exports.getInventoryLogs = async (req, res) => {
 
     const logs = await InventoryLog.find(query)
       .populate('productId', 'productName productCode')
-      .populate('performedBy', 'fullname email')
+      .populate('createdBy', 'fullname email')
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(limitNum);
@@ -324,13 +323,12 @@ module.exports.bulkUpdateStock = async (req, res) => {
         // Log change
         await InventoryLog.create({
           productId: product._id,
-          shopkeeperId: userId,
-          action: action,
-          quantityBefore: oldQuantity,
-          quantityAfter: newQuantity,
-          quantityChanged: Math.abs(newQuantity - oldQuantity),
-          reason: 'Bulk update',
-          performedBy: userId
+          transactionType: action === 'add' ? 'purchase' : 'adjustment',
+          quantity: Math.abs(newQuantity - oldQuantity) || Number(quantity),
+          previousStock: oldQuantity,
+          newStock: newQuantity,
+          notes: 'Bulk update',
+          createdBy: userId
         });
 
         results.push({
