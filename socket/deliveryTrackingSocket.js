@@ -100,14 +100,30 @@ function initializeDeliveryTrackingSocket(io) {
             }
         }
         
-        if (!orderId || !lat || !lng) {
+        const parsedLat = parseFloat(lat);
+        const parsedLng = parseFloat(lng);
+
+        if (!orderId || isNaN(parsedLat) || isNaN(parsedLng)) {
            console.log(`❌ Rejected: Missing orderId, lat, or lng`);
            return socket.emit('location:error', { message: 'Missing required location data' });
         }
 
-        console.log(`✅ [CACHE WRITE] Saving location for Driver ${userId} -> Lat: ${lat}, Lng: ${lng}, Order: ${orderId}`);
-        // Fast cache in Redis/Memory
-        const locData = { lat, lng, speed, heading, accuracy, timestamp: timestamp || Date.now(), orderId: orderId };
+        const nowTs = timestamp || Date.now();
+        console.log(`✅ [CACHE WRITE] Saving location for Driver ${userId} -> Lat: ${parsedLat}, Lng: ${parsedLng}, Order: ${orderId}`);
+        // Fast cache in Redis/Memory (store both lat/lng and latitude/longitude for cross-endpoint compatibility)
+        const locData = {
+          lat: parsedLat,
+          lng: parsedLng,
+          latitude: parsedLat,
+          longitude: parsedLng,
+          speed: speed ?? null,
+          heading: heading ?? null,
+          accuracy: accuracy ?? null,
+          timestamp: nowTs,
+          updatedAt: nowTs,
+          orderId: orderId,
+          isActive: true
+        };
         await cacheService.setEx(`location:${userId}`, 3600, locData); // Cache for 1 hour
 
         // Log location to database every 5 sec as requested
@@ -252,13 +268,17 @@ function initializeDeliveryTrackingSocket(io) {
         // Validate user is authorized for this order (omitted complex check for brevity, assuming token validation suffices)
         const roomName = `order:${orderId}`;
         socket.join(roomName);
+        socket.join(`order_${orderId}`);
         console.log(`[Tracking Socket] Customer/Admin ${userId} joined room ${roomName}`);
 
         // Also join the tracking_${orderToken} room for cross-compatibility
-        const orderDoc = await Order.findById(orderId).select('orderToken deliveryBoyId').lean();
+        const orderDoc = await Order.findById(orderId).select('orderToken orderNumber deliveryBoyId').lean();
         if (orderDoc && orderDoc.orderToken) {
           socket.join(`tracking_${orderDoc.orderToken}`);
           console.log(`[Tracking Socket] Customer/Admin ${userId} also joined room tracking_${orderDoc.orderToken}`);
+        }
+        if (orderDoc && orderDoc.orderNumber) {
+          socket.join(`tracking_${orderDoc.orderNumber}`);
         }
         
         // Immediately fetch the latest cached location upon joining (Reconnection Handling)
@@ -291,14 +311,18 @@ function initializeDeliveryTrackingSocket(io) {
           }
 
           if (loc) {
-            socket.emit('delivery:live-location', {
+            const locPayload = {
               orderId,
+              orderToken: orderDoc?.orderToken,
+              orderNumber: orderDoc?.orderNumber,
               deliveryBoyId: activeDeliveryBoyId,
               ...loc,
-              lat: loc.lat || loc.latitude,
-              lng: loc.lng || loc.longitude,
+              lat: loc.lat ?? loc.latitude,
+              lng: loc.lng ?? loc.longitude,
               timestamp: loc.timestamp || loc.updatedAt
-            });
+            };
+            socket.emit('delivery:live-location', locPayload);
+            socket.emit('live-location', locPayload);
           }
         }
         

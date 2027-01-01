@@ -46,6 +46,7 @@ async function resolveShopkeeperTarget(shopId) {
 }
 
 const DeliveryBoyLocation = require('../../models/DeliveryBoy/DeliveryBoyLocation');
+const cacheService = require('../../services/cache.service');
 
 /**
  * 1. CREATE ORDER (API)
@@ -1039,7 +1040,12 @@ module.exports.getOrderByToken = async (req, res) => {
   try {
     const { orderToken } = req.params;
 
-    let order = await Order.findOne({ orderToken })
+    const query = { $or: [{ orderToken }, { orderNumber: orderToken }] };
+    if (orderToken && orderToken.match(/^[0-9a-fA-F]{24}$/)) {
+      query.$or.push({ _id: orderToken });
+    }
+
+    let order = await Order.findOne(query)
       .populate('customerId', 'fullname phone email')
       .populate('shopId', 'fullname phone email')
       .populate('deliveryBoyId', 'fullname phone')
@@ -1097,6 +1103,37 @@ module.exports.getOrderByToken = async (req, res) => {
         const kyc = await DeliveryBoyKYC.findOne({ deliveryBoyId: order.deliveryBoyId._id });
         if (kyc && kyc.profilePhoto) {
           order.deliveryBoyId.profileImage = kyc.profilePhoto;
+        }
+      }
+
+      // Attach live delivery boy coordinates from Redis cache (with MongoDB fallback)
+      const dbUserId = order.deliveryBoyId._id.toString();
+      let cachedLoc = await cacheService.get(`location:${dbUserId}`);
+      if (!cachedLoc) {
+        const dbLoc = await DeliveryBoyLocation.findOne({ deliveryBoyId: dbUserId }).lean();
+        if (dbLoc) {
+          cachedLoc = {
+            lat: dbLoc.latitude,
+            lng: dbLoc.longitude,
+            speed: dbLoc.speed,
+            heading: dbLoc.heading,
+            accuracy: dbLoc.accuracy,
+            timestamp: dbLoc.updatedAt
+          };
+        }
+      }
+      if (cachedLoc) {
+        const lat = cachedLoc.lat ?? cachedLoc.latitude;
+        const lng = cachedLoc.lng ?? cachedLoc.longitude;
+        if (lat != null && lng != null) {
+          order.deliveryLocation = {
+            lat: parseFloat(lat),
+            lng: parseFloat(lng),
+            speed: cachedLoc.speed ?? null,
+            heading: cachedLoc.heading ?? null,
+            accuracy: cachedLoc.accuracy ?? null,
+            timestamp: cachedLoc.timestamp || cachedLoc.updatedAt
+          };
         }
       }
     }

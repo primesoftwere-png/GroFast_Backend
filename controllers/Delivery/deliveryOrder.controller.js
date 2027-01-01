@@ -334,6 +334,7 @@ module.exports.acceptOrder = async (req, res) => {
         {
           orderId: populatedOrder._id,
           orderNumber: populatedOrder.orderNumber,
+          orderToken: populatedOrder.orderToken,
           orderStatus: 'ASSIGNED_TO_DELIVERY',
           deliveryBoy: {
             id: deliveryBoyId.toString(),
@@ -344,7 +345,7 @@ module.exports.acceptOrder = async (req, res) => {
         }
       );
       // Remove this order from all delivery boys' available lists
-      cancelDeliveryRequests(io, orderId, updatedOrder.orderNumber);
+      cancelDeliveryRequests(io, { orderId, orderNumber: updatedOrder.orderNumber });
     }
     // ====================================
 

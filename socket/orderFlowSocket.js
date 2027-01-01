@@ -222,7 +222,6 @@ function initializeOrderFlowSocket(io) {
           // Fetch location if assigned
           if (order.deliveryBoyId) {
             const dbUserId = order.deliveryBoyId._id || order.deliveryBoyId;
-            const cacheService = require('../../services/cache.service');
             let locData = await cacheService.get(`location:${dbUserId}`);
             
             if (!locData) {
@@ -239,19 +238,31 @@ function initializeOrderFlowSocket(io) {
             } else {
                // Normalize cache data just in case
                locData = {
-                 lat: locData.lat || locData.latitude,
-                 lng: locData.lng || locData.longitude,
+                 lat: locData.lat ?? locData.latitude,
+                 lng: locData.lng ?? locData.longitude,
                  heading: locData.heading,
                  speed: locData.speed,
                  timestamp: locData.timestamp || locData.updatedAt
                };
             }
 
-            if (locData) {
+            if (locData && locData.lat != null && locData.lng != null) {
               socket.emit('live-location', {
                 orderId: order._id,
                 orderToken: order.orderToken,
                 orderNumber: order.orderNumber,
+                deliveryBoyId: dbUserId.toString(),
+                lat: locData.lat,
+                lng: locData.lng,
+                heading: locData.heading,
+                speed: locData.speed,
+                timestamp: locData.timestamp
+              });
+              socket.emit('delivery:live-location', {
+                orderId: order._id,
+                orderToken: order.orderToken,
+                orderNumber: order.orderNumber,
+                deliveryBoyId: dbUserId.toString(),
                 lat: locData.lat,
                 lng: locData.lng,
                 heading: locData.heading,
@@ -683,6 +694,23 @@ function initializeOrderFlowSocket(io) {
 
         const latitude = parseFloat(lat);
         const longitude = parseFloat(lng);
+        const nowTs = Date.now();
+
+        // Save location to Redis cache for 1 hour (with in-memory fallback)
+        await cacheService.setEx(`location:${userId}`, 3600, {
+          deliveryBoyId: userId,
+          orderId: activeOrderId,
+          lat: latitude,
+          lng: longitude,
+          latitude,
+          longitude,
+          speed: speed ? parseFloat(speed) : null,
+          heading: heading ? parseFloat(heading) : null,
+          accuracy: accuracy ? parseFloat(accuracy) : null,
+          timestamp: nowTs,
+          updatedAt: nowTs,
+          isActive: true
+        });
 
         // Save location to database
         await DeliveryBoyLocation.findOneAndUpdate(
@@ -816,14 +844,16 @@ function initializeOrderFlowSocket(io) {
                orderId: targetOrder._id,
                orderToken: targetOrder.orderToken,
                orderNumber: targetOrder.orderNumber,
-               lat: loc.lat || loc.latitude,
-               lng: loc.lng || loc.longitude,
+               deliveryBoyId: dbUserId.toString(),
+               lat: loc.lat ?? loc.latitude,
+               lng: loc.lng ?? loc.longitude,
                speed: loc.speed,
                heading: loc.heading,
                accuracy: loc.accuracy,
                timestamp: loc.timestamp || loc.updatedAt
              };
              socket.emit('live-location', locPayload);
+             socket.emit('delivery:live-location', locPayload);
              console.log(`🚀 [EMITTED] Sent live-location back to requester`);
            } else {
              console.log(`❌ [NOT FOUND] No location found in cache OR MongoDB for delivery boy ${dbUserId}.`);
@@ -839,6 +869,7 @@ function initializeOrderFlowSocket(io) {
 
     socket.on('request-location', handleLocationRequest);
     socket.on('get-live-location', handleLocationRequest);
+    socket.on('customer:request-location', handleLocationRequest);
 
     // ==================== DISCONNECT HANDLER ====================
     
@@ -1031,6 +1062,10 @@ async function markDeliveryBoyOffline(userId) {
 function emitOrderAcceptedToCustomer(io, customerId, data) {
   if (io && customerId) {
     io.to(customerId.toString()).emit('order-status', data);
+    if (data && data.orderId) {
+      io.to(`order:${data.orderId}`).emit('order-status', data);
+      io.to(`order_${data.orderId}`).emit('order-status', data);
+    }
     if (data && data.orderToken) {
       io.to(`tracking_${data.orderToken}`).emit('order-status', data);
     }
@@ -1082,17 +1117,26 @@ function emitOrderCancelled(io, customerId, deliveryBoyId, data) {
  */
 function emitDeliveryBoyAssigned(io, customerId, shopId, data) {
   if (io) {
+    const statusPayload = { ...data, orderStatus: data?.orderStatus || 'ASSIGNED_TO_DELIVERY', status: data?.status || data?.orderStatus || 'ASSIGNED_TO_DELIVERY' };
     if (customerId) {
-      io.to(customerId.toString()).emit('delivery-assigned', data);
-      io.to(customerId.toString()).emit('order:delivery-assigned', data);
-      io.to(customerId.toString()).emit('order-status', { ...data, status: data?.orderStatus || 'ASSIGNED_TO_DELIVERY' });
+      io.to(customerId.toString()).emit('delivery-assigned', statusPayload);
+      io.to(customerId.toString()).emit('order:delivery-assigned', statusPayload);
+      io.to(customerId.toString()).emit('order-status', statusPayload);
     }
-    if (shopId) io.to(shopId.toString()).emit('delivery-assigned', data);
+    if (shopId) io.to(shopId.toString()).emit('delivery-assigned', statusPayload);
+    if (data && data.orderId) {
+      io.to(`order:${data.orderId}`).emit('order:delivery-assigned', statusPayload);
+      io.to(`order:${data.orderId}`).emit('order-status', statusPayload);
+      io.to(`order_${data.orderId}`).emit('order-status', statusPayload);
+    }
     if (data && data.orderToken) {
-      const trackingData = { ...data, orderStatus: data.orderStatus || 'ASSIGNED_TO_DELIVERY', status: data.status || 'ASSIGNED_TO_DELIVERY' };
-      io.to(`tracking_${data.orderToken}`).emit('delivery-assigned', trackingData);
-      io.to(`tracking_${data.orderToken}`).emit('order:delivery-assigned', trackingData);
-      io.to(`tracking_${data.orderToken}`).emit('order-status', trackingData);
+      io.to(`tracking_${data.orderToken}`).emit('delivery-assigned', statusPayload);
+      io.to(`tracking_${data.orderToken}`).emit('order:delivery-assigned', statusPayload);
+      io.to(`tracking_${data.orderToken}`).emit('order-status', statusPayload);
+    }
+    if (data && data.orderNumber) {
+      io.to(`tracking_${data.orderNumber}`).emit('order:delivery-assigned', statusPayload);
+      io.to(`tracking_${data.orderNumber}`).emit('order-status', statusPayload);
     }
   }
 }
@@ -1102,13 +1146,23 @@ function emitDeliveryBoyAssigned(io, customerId, shopId, data) {
  */
 function emitOrderOutForDelivery(io, customerId, data) {
   if (io && customerId) {
-    io.to(customerId.toString()).emit('order-out-for-delivery', data);
-    io.to(customerId.toString()).emit('order:out-for-delivery', data);
-    io.to(customerId.toString()).emit('order-status', { ...data, status: data?.orderStatus || 'OUT_FOR_DELIVERY' });
+    const statusPayload = { ...data, orderStatus: data?.orderStatus || 'OUT_FOR_DELIVERY', status: data?.status || data?.orderStatus || 'OUT_FOR_DELIVERY' };
+    io.to(customerId.toString()).emit('order-out-for-delivery', statusPayload);
+    io.to(customerId.toString()).emit('order:out-for-delivery', statusPayload);
+    io.to(customerId.toString()).emit('order-status', statusPayload);
+    if (data && data.orderId) {
+      io.to(`order:${data.orderId}`).emit('order:out-for-delivery', statusPayload);
+      io.to(`order:${data.orderId}`).emit('order-status', statusPayload);
+      io.to(`order_${data.orderId}`).emit('order-status', statusPayload);
+    }
     if (data && data.orderToken) {
-      io.to(`tracking_${data.orderToken}`).emit('order-out-for-delivery', data);
-      io.to(`tracking_${data.orderToken}`).emit('order:out-for-delivery', data);
-      io.to(`tracking_${data.orderToken}`).emit('order-status', data);
+      io.to(`tracking_${data.orderToken}`).emit('order-out-for-delivery', statusPayload);
+      io.to(`tracking_${data.orderToken}`).emit('order:out-for-delivery', statusPayload);
+      io.to(`tracking_${data.orderToken}`).emit('order-status', statusPayload);
+    }
+    if (data && data.orderNumber) {
+      io.to(`tracking_${data.orderNumber}`).emit('order:out-for-delivery', statusPayload);
+      io.to(`tracking_${data.orderNumber}`).emit('order-status', statusPayload);
     }
   }
 }
@@ -1118,18 +1172,29 @@ function emitOrderOutForDelivery(io, customerId, data) {
  */
 function emitOrderDelivered(io, customerId, shopId, data) {
   if (io) {
+    const statusPayload = { ...data, orderStatus: data?.orderStatus || 'DELIVERED', status: data?.status || data?.orderStatus || 'DELIVERED' };
     if (customerId) {
-      io.to(customerId.toString()).emit('order-delivered', data);
-      io.to(customerId.toString()).emit('order:delivered', data);
-      io.to(customerId.toString()).emit('delivery:completed', data);
-      io.to(customerId.toString()).emit('order-status', { ...data, status: data?.orderStatus || 'DELIVERED' });
+      io.to(customerId.toString()).emit('order-delivered', statusPayload);
+      io.to(customerId.toString()).emit('order:delivered', statusPayload);
+      io.to(customerId.toString()).emit('delivery:completed', statusPayload);
+      io.to(customerId.toString()).emit('order-status', statusPayload);
     }
-    if (shopId) io.to(shopId.toString()).emit('order-delivered', data);
+    if (shopId) io.to(shopId.toString()).emit('order-delivered', statusPayload);
+    if (data && data.orderId) {
+      io.to(`order:${data.orderId}`).emit('order:delivered', statusPayload);
+      io.to(`order:${data.orderId}`).emit('delivery:completed', statusPayload);
+      io.to(`order:${data.orderId}`).emit('order-status', statusPayload);
+      io.to(`order_${data.orderId}`).emit('order-status', statusPayload);
+    }
     if (data && data.orderToken) {
-      io.to(`tracking_${data.orderToken}`).emit('order-delivered', data);
-      io.to(`tracking_${data.orderToken}`).emit('order:delivered', data);
-      io.to(`tracking_${data.orderToken}`).emit('delivery:completed', data);
-      io.to(`tracking_${data.orderToken}`).emit('order-status', data);
+      io.to(`tracking_${data.orderToken}`).emit('order-delivered', statusPayload);
+      io.to(`tracking_${data.orderToken}`).emit('order:delivered', statusPayload);
+      io.to(`tracking_${data.orderToken}`).emit('delivery:completed', statusPayload);
+      io.to(`tracking_${data.orderToken}`).emit('order-status', statusPayload);
+    }
+    if (data && data.orderNumber) {
+      io.to(`tracking_${data.orderNumber}`).emit('delivery:completed', statusPayload);
+      io.to(`tracking_${data.orderNumber}`).emit('order-status', statusPayload);
     }
   }
 }

@@ -10,6 +10,8 @@ const Shopkeeper = require('../../models/ShopKeeper/Shopkeeper');
 const Shop = require('../../models/ShopKeeper/Shop');
 const Product = require('../../models/Product.model');
 const DeliveryBoyNotification = require('../../models/DeliveryBoy/DeliveryBoyNotification');
+const OrderOTP = require('../../models/DeliveryBoy/OrderOTP');
+const cacheService = require('../../services/cache.service');
 const { 
   emitDeliveryBoyAssigned,
   emitOrderOutForDelivery,
@@ -116,6 +118,7 @@ module.exports.acceptDeliveryRequest = async (req, res) => {
         {
           orderId: order._id,
           orderNumber: order.orderNumber,
+          orderToken: order.orderToken,
           orderStatus: 'ASSIGNED_TO_DELIVERY',
           deliveryBoy: deliveryBoyData,
           estimatedPickupTime: '10-15 minutes',
@@ -227,26 +230,42 @@ module.exports.pickupOrder = async (req, res) => {
       });
     }
 
-    // Verify pickup OTP
-    if (!order.pickupOTP || !order.pickupOTP.code) {
-      return res.status(400).json({
-        success: false,
-        message: 'Pickup OTP not generated for this order'
-      });
+    // Verify pickup OTP (supports order.pickupOTP.code, order.otp, or OrderOTP collection)
+    const trimmedPickupOtp = String(pickupOTP).trim();
+    const expectedPickupOtp = order.pickupOTP?.code || order.otp;
+    let isPickupOtpValid = false;
+
+    if (expectedPickupOtp && String(expectedPickupOtp) === trimmedPickupOtp) {
+      if (order.pickupOTP?.expiresAt && new Date() > new Date(order.pickupOTP.expiresAt)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Pickup OTP has expired'
+        });
+      }
+      isPickupOtpValid = true;
+    } else {
+      const otpRecord = await OrderOTP.findOne({
+        orderId: order._id,
+        otpType: 'pickup',
+        isVerified: false
+      }).sort({ createdAt: -1 });
+
+      if (otpRecord && !otpRecord.isExpired() && !otpRecord.isMaxAttemptsReached() && String(otpRecord.otp) === trimmedPickupOtp) {
+        isPickupOtpValid = true;
+        otpRecord.isVerified = true;
+        otpRecord.verifiedAt = Date.now();
+        otpRecord.verifiedBy = userId;
+        await otpRecord.save();
+      } else if (otpRecord && String(otpRecord.otp) !== trimmedPickupOtp) {
+        otpRecord.attempts += 1;
+        await otpRecord.save();
+      }
     }
 
-    if (String(order.pickupOTP.code) !== String(pickupOTP)) {
+    if (!isPickupOtpValid) {
       return res.status(400).json({
         success: false,
-        message: 'Invalid pickup OTP'
-      });
-    }
-
-    // Check if OTP is expired
-    if (new Date() > new Date(order.pickupOTP.expiresAt)) {
-      return res.status(400).json({
-        success: false,
-        message: 'Pickup OTP has expired'
+        message: expectedPickupOtp ? 'Invalid pickup OTP' : 'Pickup OTP not generated for this order'
       });
     }
 
@@ -257,7 +276,12 @@ module.exports.pickupOrder = async (req, res) => {
     // Update order status
     order.orderStatus = 'OUT_FOR_DELIVERY';
     order.pickedUpAt = Date.now();
-    order.pickupOTP.verified = true;
+    order.otpVerified = true;
+    order.pickupOTP = {
+      ...(order.pickupOTP || {}),
+      code: expectedPickupOtp || trimmedPickupOtp,
+      verified: true
+    };
     order.deliveryOTP = {
       code: deliveryOTPCode,
       expiresAt: deliveryOTPExpiry,
@@ -273,6 +297,11 @@ module.exports.pickupOrder = async (req, res) => {
     const io = global.io || (req.app && req.app.get('io'));
     
     if (io) {
+      const cachedLoc = await cacheService.get(`location:${userId}`);
+      const currentLoc = cachedLoc
+        ? { lat: cachedLoc.lat ?? cachedLoc.latitude, lng: cachedLoc.lng ?? cachedLoc.longitude }
+        : deliveryBoy.currentLocation;
+
       // Emit to customer
       const customerRoomId = order.customerId?._id?.toString() || order.customerId?.toString();
       emitOrderOutForDelivery(io, customerRoomId, {
@@ -285,8 +314,10 @@ module.exports.pickupOrder = async (req, res) => {
           phone: deliveryBoy.phoneNumber,
           vehicleType: deliveryBoy.vehicleType,
           vehicleNumber: deliveryBoy.vehicleNumber,
-          currentLocation: deliveryBoy.currentLocation
+          currentLocation: currentLoc
         },
+        lat: currentLoc?.lat,
+        lng: currentLoc?.lng,
         estimatedDeliveryTime: '15 minutes',
         message: 'Your order is on the way!',
         deliveryOTP: {
@@ -388,35 +419,57 @@ module.exports.completeDelivery = async (req, res) => {
       });
     }
 
-    // Verify delivery OTP
-    if (!order.deliveryOTP || !order.deliveryOTP.code) {
-      return res.status(400).json({
-        success: false,
-        message: 'Delivery OTP not generated for this order'
-      });
+    // Verify delivery OTP (supports order.deliveryOTP.code or OrderOTP collection)
+    const trimmedDeliveryOtp = String(deliveryOTP).trim();
+    let isDeliveryOtpValid = false;
+
+    if (order.deliveryOTP?.code && String(order.deliveryOTP.code) === trimmedDeliveryOtp) {
+      if (order.deliveryOTP.expiresAt && new Date() > new Date(order.deliveryOTP.expiresAt)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Delivery OTP has expired'
+        });
+      }
+      isDeliveryOtpValid = true;
+    } else {
+      const otpRecord = await OrderOTP.findOne({
+        orderId: order._id,
+        otpType: 'delivery',
+        isVerified: false
+      }).sort({ createdAt: -1 });
+
+      if (otpRecord && !otpRecord.isExpired() && !otpRecord.isMaxAttemptsReached() && String(otpRecord.otp) === trimmedDeliveryOtp) {
+        isDeliveryOtpValid = true;
+        otpRecord.isVerified = true;
+        otpRecord.verifiedAt = Date.now();
+        otpRecord.verifiedBy = userId;
+        await otpRecord.save();
+      } else if (otpRecord && String(otpRecord.otp) !== trimmedDeliveryOtp) {
+        otpRecord.attempts += 1;
+        await otpRecord.save();
+      }
     }
 
-    if (String(order.deliveryOTP.code) !== String(deliveryOTP)) {
+    if (!isDeliveryOtpValid) {
       return res.status(400).json({
         success: false,
-        message: 'Invalid delivery OTP'
-      });
-    }
-
-    // Check if OTP is expired
-    if (new Date() > new Date(order.deliveryOTP.expiresAt)) {
-      return res.status(400).json({
-        success: false,
-        message: 'Delivery OTP has expired'
+        message: order.deliveryOTP?.code ? 'Invalid delivery OTP' : 'Delivery OTP not generated for this order'
       });
     }
 
     // Update order status
     order.orderStatus = 'DELIVERED';
     order.deliveredAt = Date.now();
-    order.deliveryOTP.verified = true;
-    order.paymentStatus = order.paymentMethod === 'COD' ? 'PAID' : order.paymentStatus;
+    order.deliveryOTP = {
+      ...(order.deliveryOTP || {}),
+      code: order.deliveryOTP?.code || trimmedDeliveryOtp,
+      verified: true
+    };
+    order.paymentStatus = String(order.paymentMethod || '').toUpperCase() === 'COD' ? 'PAID' : order.paymentStatus;
     await order.save();
+
+    // Clear active Redis location cache after delivery completion
+    await cacheService.del(`location:${userId}`);
 
     // Decrease product stock when order is successfully delivered
     if (order.items && order.items.length > 0) {
@@ -446,6 +499,8 @@ module.exports.completeDelivery = async (req, res) => {
     if (updatedWallet && updatedWallet.isBlocked) {
       // Notify delivery boy about block
       const DeliveryBoyNotification = require('../../models/DeliveryBoy/DeliveryBoyNotification');
+const OrderOTP = require('../../models/DeliveryBoy/OrderOTP');
+const cacheService = require('../../services/cache.service');
       await DeliveryBoyNotification.create({
         deliveryBoyId: userId,
         title: "Account Blocked",

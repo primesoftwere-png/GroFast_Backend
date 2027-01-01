@@ -9,7 +9,7 @@ module.exports.updateLocation = async (req, res) => {
     const { latitude, longitude, accuracy, speed, heading } = req.body;
 
     // Validation
-    if (!latitude || !longitude) {
+    if (latitude === undefined || latitude === null || longitude === undefined || longitude === null) {
       return res.status(400).json({
         success: false,
         message: "Latitude and longitude are required"
@@ -51,9 +51,12 @@ module.exports.updateLocation = async (req, res) => {
       });
     }
 
+    const nowTs = Date.now();
     const locationData = {
       deliveryBoyId: deliveryBoyId,
       orderId: deliveryBoy.activeOrderId || null,
+      lat: lat,
+      lng: lng,
       latitude: lat,
       longitude: lng,
       location: { type: 'Point', coordinates: [lng, lat] },
@@ -61,7 +64,8 @@ module.exports.updateLocation = async (req, res) => {
       speed: speed ? parseFloat(speed) : null,
       heading: heading ? parseFloat(heading) : null,
       isActive: deliveryBoy.activeOrderId ? true : false,
-      updatedAt: Date.now()
+      timestamp: nowTs,
+      updatedAt: nowTs
     };
 
     // Cache the location in Redis (or in-memory fallback) for 1 hour
@@ -173,14 +177,14 @@ module.exports.getCurrentLocation = async (req, res) => {
       success: true,
       message: "Location retrieved successfully",
       data: {
-        latitude: location.latitude,
-        longitude: location.longitude,
-        accuracy: location.accuracy,
-        speed: location.speed,
-        heading: location.heading,
-        isActive: location.isActive,
-        orderId: location.orderId,
-        updatedAt: location.updatedAt
+        latitude: location.latitude ?? location.lat,
+        longitude: location.longitude ?? location.lng,
+        accuracy: location.accuracy ?? null,
+        speed: location.speed ?? null,
+        heading: location.heading ?? null,
+        isActive: location.isActive ?? true,
+        orderId: location.orderId ?? null,
+        updatedAt: location.updatedAt ?? location.timestamp
       }
     });
 
