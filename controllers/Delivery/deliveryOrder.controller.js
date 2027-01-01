@@ -64,7 +64,14 @@ module.exports.getAvailableOrders = async (req, res) => {
 
     // Build query for available orders
     const query = {
-      orderStatus: { $in: ['confirmed', 'CONFIRMED', 'ACCEPTED', 'accepted'] },
+      orderStatus: {
+        $in: [
+          'confirmed', 'CONFIRMED',
+          'ACCEPTED', 'accepted',
+          'SHOP_ACCEPTED', 'shop_accepted',
+          'READY_FOR_PICKUP', 'ready_for_pickup'
+        ]
+      },
       deliveryBoyId: null // Not yet assigned
     };
 

@@ -481,34 +481,70 @@ module.exports.acceptOrder = async (req, res) => {
     const io = global.io || (req.app && req.app.get('io'));
     
     if (io) {
-      // Emit to customer that order was accepted
+      // Emit to customer that order was accepted (both personal room & tracking/order rooms)
       const customerRoomId = order.customerId?._id?.toString() || order.customerId?.toString();
-      io.to(customerRoomId).emit('order-status', {
+      const acceptStatusPayload = {
         orderId: order._id,
         orderNumber: order.orderNumber,
         orderToken: order.orderToken,
         orderStatus: 'CONFIRMED',
+        status: 'CONFIRMED',
         acceptedAt: order.acceptedAt,
         message: 'Your order has been accepted by the shopkeeper'
-      });
+      };
+      if (customerRoomId) {
+        io.to(customerRoomId).emit('order-status', acceptStatusPayload);
+        io.to(customerRoomId).emit('order:shop-accepted', acceptStatusPayload);
+      }
+      io.to(`order_${order._id}`).emit('order-status', acceptStatusPayload);
+      io.to(`order:${order._id}`).emit('order-status', acceptStatusPayload);
+      if (order.orderToken) {
+        io.to(`tracking_${order.orderToken}`).emit('order-status', acceptStatusPayload);
+        io.to(`tracking_${order.orderToken}`).emit('order:shop-accepted', acceptStatusPayload);
+      }
+      if (order.orderNumber) {
+        io.to(`tracking_${order.orderNumber}`).emit('order-status', acceptStatusPayload);
+      }
 
       console.log(`✓ Notified customer: ${customerRoomId}`);
 
       // Find nearby delivery boys and send delivery requests
       try {
+        const shopLat = shop.location?.coordinates?.[1] ?? shop.latitude ?? 0;
+        const shopLng = shop.location?.coordinates?.[0] ?? shop.longitude ?? 0;
         const nearbyDeliveryBoys = await findNearbyDeliveryBoys(
-          shop.location?.coordinates?.[1] || shop.latitude || 0, // lat
-          shop.location?.coordinates?.[0] || shop.longitude || 0, // lng
+          shopLat,
+          shopLng,
           5 // radius in km
         );
+
+        const deliveryAddr = order.deliveryAddressId;
+        const customerAddressText = deliveryAddr
+          ? [deliveryAddr.addressLine1, deliveryAddr.addressLine2, deliveryAddr.city, deliveryAddr.pincode]
+              .filter(Boolean)
+              .join(', ')
+          : '';
 
         const availableOrderPayload = {
           orderId: order._id,
           orderNumber: order.orderNumber,
+          orderToken: order.orderToken,
           shopId: order.shopId?._id || order.shopId,
           shopName: shop.shopName || order.shopId?.shopName || order.shopId?.fullname,
           shopPhone: order.shopId?.phone,
           customerName: order.customerId?.fullname,
+          customerAddress: customerAddressText,
+          pickupLocation: {
+            address: shop.shopAddress || shop.address || shop.shopName || 'Shop',
+            lat: shopLat || null,
+            lng: shopLng || null
+          },
+          deliveryLocation: {
+            address: customerAddressText || 'Customer Address',
+            lat: deliveryAddr?.lat ?? deliveryAddr?.lan ?? deliveryAddr?.latitude ?? null,
+            lng: deliveryAddr?.lng ?? deliveryAddr?.longitude ?? null
+          },
+          estimatedEarnings: order.deliveryBoyAmount || order.deliveryCharge || 40,
           totalAmount: order.totalAmount,
           deliveryCharge: order.deliveryCharge,
           paymentMethod: order.paymentMethod,
@@ -661,14 +697,27 @@ module.exports.markReadyForPickup = async (req, res) => {
     const io = global.io || (req.app && req.app.get('io'));
     
     if (io) {
-      io.to(order.customerId.toString()).emit('order-status', {
+      const readyPayload = {
         orderId: order._id,
         orderNumber: order.orderNumber,
         orderToken: order.orderToken,
         orderStatus: 'READY_FOR_PICKUP',
+        status: 'READY_FOR_PICKUP',
         message: 'Your order is ready for pickup by delivery partner',
         pickupOTP: order.pickupOTP
-      });
+      };
+
+      if (order.customerId) {
+        io.to(order.customerId.toString()).emit('order-status', readyPayload);
+      }
+      io.to(`order_${order._id}`).emit('order-status', readyPayload);
+      io.to(`order:${order._id}`).emit('order-status', readyPayload);
+      if (order.orderToken) {
+        io.to(`tracking_${order.orderToken}`).emit('order-status', readyPayload);
+      }
+      if (order.orderNumber) {
+        io.to(`tracking_${order.orderNumber}`).emit('order-status', readyPayload);
+      }
       
       if (order.deliveryBoyId) {
         io.to(order.deliveryBoyId.toString()).emit('order-status', {
@@ -676,6 +725,7 @@ module.exports.markReadyForPickup = async (req, res) => {
           orderNumber: order.orderNumber,
           orderToken: order.orderToken,
           orderStatus: 'READY_FOR_PICKUP',
+          status: 'READY_FOR_PICKUP',
           message: 'Order is ready for pickup at the shop'
         });
       }
@@ -1002,24 +1052,42 @@ async function findNearbyDeliveryBoys(lat, lng, radiusKm = 5) {
 
     const deliveryBoyUserIds = availableDeliveryBoys.map(db => db.userId);
     const DeliveryBoyLocation = require('../../models/DeliveryBoy/DeliveryBoyLocation');
+    const cacheService = require('../../services/cache.service');
 
-    // Get their active locations
+    // Get latest locations for online & available delivery boys (do not require isActive=true because waiting riders have activeOrderId=null)
     const locations = await DeliveryBoyLocation.find({
-      deliveryBoyId: { $in: deliveryBoyUserIds },
-      isActive: true
+      deliveryBoyId: { $in: deliveryBoyUserIds }
     });
 
-    if (locations.length === 0) {
-      // Fallback: If no locations found, just return available ones to ensure order gets processed
+    const resolvedCoords = new Map();
+    await Promise.all(
+      availableDeliveryBoys.map(async (db) => {
+        const key = db.userId.toString();
+        const cached = await cacheService.get(`location:${key}`);
+        const cLat = cached?.lat ?? cached?.latitude;
+        const cLng = cached?.lng ?? cached?.longitude;
+        if (cLat != null && cLng != null && !isNaN(Number(cLat)) && !isNaN(Number(cLng))) {
+          resolvedCoords.set(key, { lat: Number(cLat), lng: Number(cLng) });
+          return;
+        }
+        const loc = locations.find(l => l.deliveryBoyId.toString() === key);
+        if (loc && loc.latitude != null && loc.longitude != null) {
+          resolvedCoords.set(key, { lat: Number(loc.latitude), lng: Number(loc.longitude) });
+        }
+      })
+    );
+
+    if (resolvedCoords.size === 0 || !lat || !lng) {
+      // Fallback: if coordinates aren't reported yet or shop coordinates missing, notify available online riders
       return availableDeliveryBoys.slice(0, 10);
     }
 
     // Filter by distance and sort
     const deliveryBoysWithDistance = availableDeliveryBoys.map(db => {
-      const loc = locations.find(l => l.deliveryBoyId.toString() === db.userId.toString());
-      if (!loc || !loc.latitude || !loc.longitude) return null;
+      const coords = resolvedCoords.get(db.userId.toString());
+      if (!coords) return { deliveryBoy: db, distance: radiusKm };
 
-      const distance = calculateDistance(lat, lng, loc.latitude, loc.longitude);
+      const distance = calculateDistance(lat, lng, coords.lat, coords.lng);
       
       if (distance <= radiusKm) {
         return { deliveryBoy: db, distance };
@@ -1029,6 +1097,10 @@ async function findNearbyDeliveryBoys(lat, lng, radiusKm = 5) {
 
     // Sort by nearest
     deliveryBoysWithDistance.sort((a, b) => a.distance - b.distance);
+
+    if (deliveryBoysWithDistance.length === 0) {
+      return [];
+    }
 
     // Return the top 10 nearest delivery boys
     return deliveryBoysWithDistance.slice(0, 10).map(item => item.deliveryBoy);

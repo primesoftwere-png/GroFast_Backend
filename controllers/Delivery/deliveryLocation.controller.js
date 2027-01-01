@@ -87,7 +87,7 @@ module.exports.updateLocation = async (req, res) => {
               type: 'Point',
               coordinates: [lng, lat]
             },
-            isActive: deliveryBoy.activeOrderId ? true : false,
+            isActive: Boolean(deliveryBoy.isOnline),
             orderId: deliveryBoy.activeOrderId || null
           },
           $push: {
@@ -117,8 +117,10 @@ module.exports.updateLocation = async (req, res) => {
         timestamp: locationData.updatedAt
       };
 
-      // Broadcast to order:${orderId} room
+      // Broadcast to order:${orderId} and order_${orderId} rooms
       io.to(`order:${deliveryBoy.activeOrderId}`).emit('delivery:live-location', broadcastPayload);
+      io.to(`order_${deliveryBoy.activeOrderId}`).emit('live-location', broadcastPayload);
+      io.to(`order_${deliveryBoy.activeOrderId}`).emit('delivery:live-location', broadcastPayload);
 
       // Also broadcast to tracking room and customer personal room
       try {
@@ -129,6 +131,10 @@ module.exports.updateLocation = async (req, res) => {
           if (order.orderToken) {
             io.to(`tracking_${order.orderToken}`).emit('live-location', trackingPayload);
             io.to(`tracking_${order.orderToken}`).emit('delivery:live-location', trackingPayload);
+          }
+          if (order.orderNumber) {
+            io.to(`tracking_${order.orderNumber}`).emit('live-location', trackingPayload);
+            io.to(`tracking_${order.orderNumber}`).emit('delivery:live-location', trackingPayload);
           }
           if (order.customerId) {
             io.to(order.customerId.toString()).emit('live-location', trackingPayload);

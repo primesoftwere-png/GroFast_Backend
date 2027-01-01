@@ -61,7 +61,7 @@ module.exports.acceptDeliveryRequest = async (req, res) => {
       { 
         _id: orderId, 
         deliveryBoyId: null,
-        orderStatus: 'CONFIRMED'   // Shopkeeper has accepted (PENDING → CONFIRMED)
+        orderStatus: { $in: ['CONFIRMED', 'ACCEPTED', 'READY_FOR_PICKUP', 'SHOP_ACCEPTED'] }
       },
       {
         deliveryBoyId: userId,
@@ -582,13 +582,35 @@ module.exports.getAssignedOrders = async (req, res) => {
     const query = { deliveryBoyId: userId };
     
     if (status) {
-      const validStatuses = ['ASSIGNED_TO_DELIVERY', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED'];
+      const validStatuses = [
+        'ASSIGNED_TO_DELIVERY',
+        'ASSIGNED',
+        'READY_FOR_PICKUP',
+        'PICKED_UP',
+        'OUT_FOR_DELIVERY',
+        'IN_TRANSIT',
+        'ON_THE_WAY',
+        'DELIVERED',
+        'CANCELLED'
+      ];
       if (validStatuses.includes(status.toUpperCase())) {
         query.orderStatus = status.toUpperCase();
       }
     } else {
       // Default: Show active, completed, and cancelled orders
-      query.orderStatus = { $in: ['ASSIGNED_TO_DELIVERY', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED'] };
+      query.orderStatus = {
+        $in: [
+          'ASSIGNED_TO_DELIVERY',
+          'ASSIGNED',
+          'READY_FOR_PICKUP',
+          'PICKED_UP',
+          'OUT_FOR_DELIVERY',
+          'IN_TRANSIT',
+          'ON_THE_WAY',
+          'DELIVERED',
+          'CANCELLED'
+        ]
+      };
     }
 
     // Get orders
@@ -610,7 +632,7 @@ module.exports.getAssignedOrders = async (req, res) => {
         orderObj.deliveryBoyAmount = orderObj.deliveryBoyAmount || orderObj.deliveryCharge || 0;
         
         // Include relevant OTPs based on status
-        if (orderObj.orderStatus === 'ASSIGNED_TO_DELIVERY' && orderObj.pickupOTP) {
+        if (['ASSIGNED_TO_DELIVERY', 'ASSIGNED', 'READY_FOR_PICKUP'].includes(orderObj.orderStatus) && orderObj.pickupOTP) {
           orderObj.pickupOTP = {
             message: 'Get this OTP from shopkeeper to pickup order'
           };

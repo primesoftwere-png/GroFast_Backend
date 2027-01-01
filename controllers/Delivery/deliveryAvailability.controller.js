@@ -178,7 +178,12 @@ module.exports.getCurrentStatus = async (req, res) => {
       success: true,
       message: "Status retrieved successfully",
       data: {
-        isOnline: deliveryBoy.isOnline
+        isOnline: deliveryBoy.isOnline,
+        isAvailable: deliveryBoy.isAvailable,
+        kycStatus: deliveryBoy.kycStatus,
+        isBlocked: deliveryBoy.isBlocked,
+        blockReason: deliveryBoy.blockReason || null,
+        activeOrderId: deliveryBoy.activeOrderId || null
       }
     });
 
