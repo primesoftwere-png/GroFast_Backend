@@ -348,23 +348,32 @@ module.exports.loginShopkeeper = async (req, res) => {
       });
     }
 
-    // Check shopkeeper status
-    const shopkeeperStatus = user.roleDetails?.shopkeeper?.status || 'pending';
-    
-    if (shopkeeperStatus === 'pending') {
-      return res.status(403).json({
-        success: false,
-        message: 'Your shop registration is pending admin approval. You will be notified once verified.',
-        status: 'pending'
-      });
-    }
+    // Check shopkeeper status (allow both 'active' and 'approved')
+    const shopkeeperStatus = (user.roleDetails?.shopkeeper?.status || 'pending').toLowerCase();
 
-    if (shopkeeperStatus === 'blocked') {
+    if (shopkeeperStatus === 'blocked' || user.accountStatus === 'blocked') {
       const rejectReason = user.roleDetails?.shopkeeper?.rejectReason || 'Not specified';
       return res.status(403).json({
         success: false,
         message: `Your shop account has been blocked. Reason: ${rejectReason}`,
         status: 'blocked'
+      });
+    }
+
+    if (shopkeeperStatus === 'rejected') {
+      const rejectReason = user.roleDetails?.shopkeeper?.rejectReason || 'Application rejected';
+      return res.status(403).json({
+        success: false,
+        message: `Your shop registration was rejected. Reason: ${rejectReason}`,
+        status: 'rejected'
+      });
+    }
+
+    if (!['active', 'approved'].includes(shopkeeperStatus)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Your shop registration is pending admin approval. You will be notified once verified.',
+        status: 'pending'
       });
     }
 

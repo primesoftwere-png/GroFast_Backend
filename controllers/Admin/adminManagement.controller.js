@@ -7,6 +7,7 @@ const Product = require('../../models/Product.model');
 const ShopkeeperKYC = require('../../models/ShopKeeper/ShopkeeperKYC');
 const DeliveryBoyKYC = require('../../models/DeliveryBoy/DeliveryBoyKYC');
 const Shopkeeper = require('../../models/ShopKeeper/Shopkeeper');
+const Shop = require('../../models/ShopKeeper/Shop');
 const DeliveryBoy = require('../../models/DeliveryBoy/DeliveryBoy');
 
 // ==================== CATEGORY MANAGEMENT ====================
@@ -417,14 +418,29 @@ module.exports.approveShopkeeper = async (req, res) => {
       });
     }
 
-    // Update shopkeeper status
+    // Update shopkeeper user status
     shopkeeper.roleDetails = shopkeeper.roleDetails || {};
     shopkeeper.roleDetails.shopkeeper = shopkeeper.roleDetails.shopkeeper || {};
     shopkeeper.roleDetails.shopkeeper.status = 'active';
     shopkeeper.roleDetails.shopkeeper.rejectReason = undefined;
+    shopkeeper.roleDetails.shopkeeper.approvedAt = new Date();
     shopkeeper.accountStatus = 'active';
+    shopkeeper.markModified('roleDetails');
 
     await shopkeeper.save();
+
+    // Also sync ShopkeeperKYC and Shop so store is live and verified
+    const skProfile = await Shopkeeper.findOne({ userId: shopkeeper._id });
+    if (skProfile) {
+      await ShopkeeperKYC.findOneAndUpdate(
+        { shopkeeperId: skProfile._id },
+        { kycStatus: 'APPROVED', rejectionReason: null, verifiedAt: new Date() }
+      );
+      await Shop.findOneAndUpdate(
+        { shopkeeperId: skProfile._id },
+        { status: 'ACTIVE', isVerified: true, verifiedAt: new Date(), isOpen: true }
+      );
+    }
 
     res.json({
       success: true,
@@ -612,13 +628,24 @@ module.exports.approveDeliveryBoy = async (req, res) => {
       });
     }
 
-    // Update delivery boy status
+    // Update delivery boy user status
     deliveryBoy.roleDetails = deliveryBoy.roleDetails || {};
     deliveryBoy.roleDetails.deliveryBoy = deliveryBoy.roleDetails.deliveryBoy || {};
     deliveryBoy.roleDetails.deliveryBoy.deliveryBoyStatus = 'active';
     deliveryBoy.accountStatus = 'active';
+    deliveryBoy.markModified('roleDetails');
 
     await deliveryBoy.save();
+
+    // Also sync DeliveryBoy profile & KYC so rider can log in immediately
+    await DeliveryBoy.findOneAndUpdate(
+      { userId: deliveryBoy._id },
+      { isBlocked: false, isVerified: true, kycStatus: 'approved' }
+    );
+    await DeliveryBoyKYC.findOneAndUpdate(
+      { deliveryBoyId: deliveryBoy._id },
+      { status: 'approved', rejectionReason: null, verifiedAt: new Date() }
+    );
 
     res.json({
       success: true,
@@ -773,17 +800,31 @@ module.exports.approveShopkeeperKYC = async (req, res) => {
     const kyc = await ShopkeeperKYC.findByIdAndUpdate(
       id,
       { 
-        status: 'approved',
+        kycStatus: 'APPROVED',
+        rejectionReason: null,
         verifiedAt: new Date()
       },
       { new: true }
-    ).populate('shopkeeperId', 'fullname email phone');
+    ).populate('shopkeeperId');
 
     if (!kyc) {
       return res.status(404).json({
         success: false,
         message: 'KYC request not found'
       });
+    }
+
+    if (kyc.shopkeeperId?.userId) {
+      await User.findByIdAndUpdate(kyc.shopkeeperId.userId, {
+        accountStatus: 'active',
+        'roleDetails.shopkeeper.status': 'active',
+        'roleDetails.shopkeeper.rejectReason': null,
+        'roleDetails.shopkeeper.approvedAt': new Date()
+      });
+      await Shop.findOneAndUpdate(
+        { shopkeeperId: kyc.shopkeeperId._id },
+        { status: 'ACTIVE', isVerified: true, verifiedAt: new Date(), isOpen: true }
+      );
     }
 
     res.json({
@@ -937,6 +978,7 @@ module.exports.approveDeliveryBoyKYC = async (req, res) => {
       id,
       { 
         status: 'approved',
+        rejectionReason: null,
         verifiedAt: new Date()
       },
       { new: true }
@@ -947,6 +989,17 @@ module.exports.approveDeliveryBoyKYC = async (req, res) => {
         success: false,
         message: 'KYC request not found'
       });
+    }
+
+    if (kyc.deliveryBoyId?._id) {
+      await User.findByIdAndUpdate(kyc.deliveryBoyId._id, {
+        accountStatus: 'active',
+        'roleDetails.deliveryBoy.deliveryBoyStatus': 'active'
+      });
+      await DeliveryBoy.findOneAndUpdate(
+        { userId: kyc.deliveryBoyId._id },
+        { isBlocked: false, isVerified: true, kycStatus: 'approved' }
+      );
     }
 
     res.json({

@@ -215,6 +215,16 @@ module.exports.loginDeliveryBoy = async (req, res) => {
       });
     }
 
+    // Check approval/account status
+    const dbStatus = (user.roleDetails?.deliveryBoy?.deliveryBoyStatus || '').toLowerCase();
+    if (user.accountStatus === 'pending' || dbStatus === 'inactive' || dbStatus === 'pending') {
+      return res.status(403).json({
+        success: false,
+        message: "Your delivery partner account is pending admin verification. Please wait for approval.",
+        status: "pending"
+      });
+    }
+
     // Check if blocked (but allow login if blocked due to COD limit)
     const deliveryBoy = await DeliveryBoy.findOne({ userId: user._id });
     if (deliveryBoy && deliveryBoy.isBlocked && (!deliveryBoy.blockReason || !deliveryBoy.blockReason.toLowerCase().includes('cod limit exceeded'))) {
@@ -225,9 +235,11 @@ module.exports.loginDeliveryBoy = async (req, res) => {
       });
     }
 
-    // Check KYC status (Bypassed for testing)
+    // Check KYC status
     const kyc = await DeliveryBoyKYC.findOne({ deliveryBoyId: user._id });
-    const kycStatus = (kyc && kyc.status === 'approved') ? 'approved' : 'approved'; // Force 'approved'
+    const kycStatus = (kyc && kyc.status === 'approved') || deliveryBoy?.kycStatus === 'approved' || dbStatus === 'active'
+      ? 'approved'
+      : 'pending';
 
     // Generate token
     const token = await user.generateAuthToken();
