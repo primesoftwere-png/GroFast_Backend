@@ -114,18 +114,33 @@ module.exports.getAllProducts = async (req, res) => {
         data: products,
       });
     } else if (category) {
-      const categoryDoc = await Category.findOne({
-        categoryName: {
-          $regex: new RegExp(
-            `^${category.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`,
-            "i",
-          ),
-        },
-        status: "active",
-      });
+      let categoryDoc = null;
+      if (mongoose.Types.ObjectId.isValid(category)) {
+        categoryDoc = await Category.findOne({ _id: category, status: "active" });
+      }
+      if (!categoryDoc) {
+        categoryDoc = await Category.findOne({
+          categoryName: {
+            $regex: new RegExp(
+              `^${String(category).trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`,
+              "i",
+            ),
+          },
+          status: "active",
+        });
+      }
 
       if (categoryDoc) {
-        query.productCategory = categoryDoc._id;
+        const childCategories = await Category.find({
+          parentCategoryId: categoryDoc._id,
+          status: "active",
+        }).select("_id").lean();
+        const categoryIds = [
+          categoryDoc._id,
+          ...childCategories.map((child) => child._id),
+        ];
+        query.productCategory =
+          categoryIds.length > 1 ? { $in: categoryIds } : categoryDoc._id;
       } else {
         // If category not found, return empty result
         return res.status(200).json({

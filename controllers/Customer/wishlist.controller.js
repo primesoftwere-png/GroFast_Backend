@@ -1,11 +1,12 @@
 const mongoose = require("mongoose");
 const Wishlist = require("../../models/Customer/Wishlist");
 const Product = require("../../models/Product.model");
+require("../../models/ProductCategory.model");
 
 // ✅ Add to Wishlist (idempotent & race-safe)
 exports.addToWishlist = async (req, res) => {
   try {
-    const customerId = req.body?.customerId || req.user?._id;
+    const customerId = req.body?.customerId || req.body?.userId || req.user?._id;
     const productId = req.body?.productId;
 
     if (!customerId || !productId) {
@@ -56,7 +57,7 @@ exports.addToWishlist = async (req, res) => {
     // Handle concurrent double-click duplicate key race gracefully
     if (error?.code === 11000) {
       const existing = await Wishlist.findOne({
-        customerId: req.body?.customerId || req.user?._id,
+        customerId: req.body?.customerId || req.body?.userId || req.user?._id,
         productId: req.body?.productId,
       }).populate({
         path: "productId",
@@ -77,7 +78,7 @@ exports.addToWishlist = async (req, res) => {
 // ✅ Remove from Wishlist (supports body or query params and idempotent delete)
 exports.removeFromWishlist = async (req, res) => {
   try {
-    const customerId = req.body?.customerId || req.query?.customerId || req.user?._id;
+    const customerId = req.body?.customerId || req.body?.userId || req.query?.customerId || req.query?.userId || req.user?._id;
     const productId = req.body?.productId || req.query?.productId;
 
     if (!customerId || !productId) {
